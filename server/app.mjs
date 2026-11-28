@@ -7,14 +7,20 @@ import { applyCatalogUpdates, CURRENT_CATALOG_VERSION } from './seed.mjs';
 import { checkRemoteUpdate, getAppVersion, getGitInfo } from './updater.mjs';
 import {
   ValidationError,
+  validateArchiveSearchParams,
+  validateAutoImagesInput,
   validateBackupPayload,
   validateBikeInput,
   validateBikeSerialInput,
+  validateImageLookupInput,
   validateOrderItemInput,
   validatePartInput,
   validateUpdatePackagePayload,
   validateUploadPayload,
+  validateWebDetailsInput,
+  validateWebSearchParams,
 } from './validation.mjs';
+import { createWebPartsService } from './webParts.mjs';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_IMPORT_BODY_BYTES = 4 * 1024 * 1024;
@@ -209,13 +215,41 @@ function buildSystemStatus(db, rootDir) {
   };
 }
 
+function isPlaceholderOrEmptyImage(imageUrl) {
+  return !imageUrl || String(imageUrl).startsWith('/images/parts/');
+}
+
+function matchesArchiveQuery(textList, q) {
+  if (!q) return true;
+  return textList.some((val) => String(val || '').toLowerCase().includes(q));
+}
+
+async function runWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  async function runner() {
+    while (nextIdx < items.length) {
+      const current = nextIdx;
+      nextIdx += 1;
+      results[current] = await worker(items[current], current);
+    }
+  }
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => runner());
+  await Promise.all(workers);
+  return results;
+}
+
 export function createAppServer({
   db,
   distDir = null,
   serveStatic = false,
   uploadsDir = null,
   rootDir = null,
+  webPartsService = null,
 }) {
+  const webService = webPartsService || createWebPartsService();
+  const attemptedImagePartIds = new Set();
+
   return http.createServer(async (req, res) => {
     setSecurityHeaders(res);
 
@@ -424,11 +458,158 @@ export function createAppServer({
           return;
         }
 
+        if (pathname === '/api/parts/auto-images' && method === 'POST') {
+          const body = await readJsonBody(req);
+          const { partIds, limit, force } = validateAutoImagesInput(body);
+          const allParts = db.listParts();
+          const idSet = partIds ? new Set(partIds) : null;
+
+          const eligibleParts = allParts.filter((part) => {
+            if (idSet && !idSet.has(part.id)) return false;
+            if (force) return true;
+            return isPlaceholderOrEmptyImage(part.imageUrl) && !attemptedImagePartIds.has(part.id);
+          });
+
+          const batch = eligibleParts.slice(0, limit);
+          const updatedParts = [];
+
+          await runWithConcurrency(batch, 3, async (part) => {
+            attemptedImagePartIds.add(part.id);
+            try {
+              const match = await webService.findBestPartImage({
+                name: part.name,
+                brand: part.brand,
+                category: part.category,
+                partNumber: part.partNumber,
+                manufacturerUrl: part.manufacturerUrl,
+              });
+              if (!match?.imageUrl) return;
+              const finalUrl = uploadsDir
+                ? await webService.cacheRemoteImage(match.imageUrl, uploadsDir)
+                : match.imageUrl;
+              if (!finalUrl) return;
+              const updated = db.updatePart(part.id, {
+                name: part.name,
+                brand: part.brand,
+                category: part.category,
+                subCategory: part.subCategory,
+                partNumber: part.partNumber,
+                quantity: part.quantity,
+                specs: part.specs,
+                structuredSpecs: part.structuredSpecs,
+                manufacturerUrl: part.manufacturerUrl,
+                imageUrl: finalUrl,
+                catalogKey: part.catalogKey,
+                serialNumber: part.serialNumber,
+                status: part.status,
+                bikeId: part.bikeId,
+                notes: part.notes,
+              });
+              if (updated) {
+                updatedParts.push(updated);
+              }
+            } catch {
+              // Ignore single-part image lookup errors in batch mode
+            }
+          });
+
+          const remainingCount = db.listParts().filter((part) => {
+            if (idSet && !idSet.has(part.id)) return false;
+            return isPlaceholderOrEmptyImage(part.imageUrl) && !attemptedImagePartIds.has(part.id);
+          }).length;
+
+          sendJson(res, 200, {
+            parts: updatedParts,
+            checkedCount: batch.length,
+            updatedCount: updatedParts.length,
+            remainingCount,
+          });
+          return;
+        }
+
+        const partFetchImageMatch = pathname.match(/^\/api\/parts\/([^/]+)\/fetch-image$/);
+        if (partFetchImageMatch && method === 'POST') {
+          const partId = safeDecodeSegment(partFetchImageMatch[1]);
+          if (!partId) {
+            sendJson(res, 400, { error: 'Ungültige Teile-ID.' });
+            return;
+          }
+          const part = db.getPart(partId);
+          if (!part) {
+            sendJson(res, 404, { error: 'Teil nicht gefunden.' });
+            return;
+          }
+          const body = await readJsonBody(req);
+          const force = Boolean(body?.force);
+
+          if (!force && part.imageUrl && !isPlaceholderOrEmptyImage(part.imageUrl)) {
+            sendJson(res, 200, { part, updated: false, source: null });
+            return;
+          }
+
+          attemptedImagePartIds.add(part.id);
+          const match = await webService.findBestPartImage({
+            name: part.name,
+            brand: part.brand,
+            category: part.category,
+            partNumber: part.partNumber,
+            manufacturerUrl: part.manufacturerUrl,
+          });
+
+          if (!match?.imageUrl) {
+            sendJson(res, 200, { part, updated: false, source: null });
+            return;
+          }
+
+          const finalUrl = uploadsDir
+            ? await webService.cacheRemoteImage(match.imageUrl, uploadsDir)
+            : match.imageUrl;
+
+          if (!finalUrl) {
+            sendJson(res, 200, { part, updated: false, source: null });
+            return;
+          }
+
+          const updatedPart = db.updatePart(part.id, {
+            name: part.name,
+            brand: part.brand,
+            category: part.category,
+            subCategory: part.subCategory,
+            partNumber: part.partNumber,
+            quantity: part.quantity,
+            specs: part.specs,
+            structuredSpecs: part.structuredSpecs,
+            manufacturerUrl: part.manufacturerUrl,
+            imageUrl: finalUrl,
+            catalogKey: part.catalogKey,
+            serialNumber: part.serialNumber,
+            status: part.status,
+            bikeId: part.bikeId,
+            notes: part.notes,
+          });
+
+          sendJson(res, 200, {
+            part: updatedPart || part,
+            updated: true,
+            source: match.source || null,
+          });
+          return;
+        }
+
         const partMatch = pathname.match(/^\/api\/parts\/([^/]+)$/);
         if (partMatch) {
           const partId = safeDecodeSegment(partMatch[1]);
           if (!partId) {
             sendJson(res, 400, { error: 'Ungültige Teile-ID.' });
+            return;
+          }
+          if (method === 'GET') {
+            const part = db.getPart(partId);
+            if (!part) {
+              sendJson(res, 404, { error: 'Teil nicht gefunden.' });
+              return;
+            }
+            sendJson(res, 200, { part });
             return;
           }
           if (method === 'PUT') {
@@ -527,6 +708,96 @@ export function createAppServer({
             sendJson(res, 200, { deleted: true });
             return;
           }
+        }
+
+        if (pathname === '/api/search/archive' && method === 'GET') {
+          const { query, category } = validateArchiveSearchParams(url.searchParams);
+          const q = query.trim().toLowerCase();
+
+          const allBikes = db.listBikes();
+          const allParts = db.listParts();
+          const allOrders = db.listOrderItems();
+
+          const bikes =
+            category !== 'all' && !q
+              ? []
+              : allBikes.filter((b) =>
+                  matchesArchiveQuery(
+                    [
+                      b.name,
+                      b.brand,
+                      b.model,
+                      b.category,
+                      b.frameSize,
+                      b.wheelSize,
+                      b.color,
+                      b.serialNumber,
+                      b.notes,
+                      ...(b.serials || []).flatMap((s) => [s.label, s.serialNumber, s.notes]),
+                    ],
+                    q,
+                  ),
+                );
+
+          const parts = allParts.filter((p) => {
+            if (category !== 'all' && p.category !== category) return false;
+            return matchesArchiveQuery(
+              [
+                p.name,
+                p.brand,
+                p.category,
+                p.subCategory,
+                p.partNumber,
+                p.specs,
+                p.serialNumber,
+                p.bikeName,
+                p.notes,
+                ...(p.structuredSpecs || []).flatMap((s) => [s.label, s.value]),
+              ],
+              q,
+            );
+          });
+
+          const orderItems = allOrders.filter((o) => {
+            if (category !== 'all' && o.category !== category) return false;
+            return matchesArchiveQuery(
+              [o.name, o.brand, o.category, o.bikeName, o.notes, o.shopUrl],
+              q,
+            );
+          });
+
+          sendJson(res, 200, { query, bikes, parts, orderItems });
+          return;
+        }
+
+        if (pathname === '/api/search/web' && method === 'GET') {
+          const { query, category, limit } = validateWebSearchParams(url.searchParams);
+          const result = await webService.searchWebParts({ query, category, limit });
+          sendJson(res, 200, result);
+          return;
+        }
+
+        if (pathname === '/api/search/web/details' && method === 'POST') {
+          const body = await readJsonBody(req);
+          const { url: targetUrl, fallback } = validateWebDetailsInput(body);
+          const item = await webService.fetchWebPartDetails({ url: targetUrl, fallback });
+          sendJson(res, 200, { item });
+          return;
+        }
+
+        if (pathname === '/api/search/image' && method === 'POST') {
+          const body = await readJsonBody(req);
+          const input = validateImageLookupInput(body);
+          const match = await webService.findBestPartImage(input);
+          if (!match?.imageUrl) {
+            sendJson(res, 200, { imageUrl: '', source: null });
+            return;
+          }
+          const finalUrl = uploadsDir
+            ? await webService.cacheRemoteImage(match.imageUrl, uploadsDir)
+            : match.imageUrl;
+          sendJson(res, 200, { imageUrl: finalUrl || '', source: match.source || null });
+          return;
         }
 
         sendJson(res, 404, { error: 'API-Endpunkt nicht gefunden.' });

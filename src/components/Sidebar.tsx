@@ -6,10 +6,10 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  Search,
   ShoppingCart,
   Sun,
   Wrench,
-  X,
 } from 'lucide-react';
 import type { TabKey, ThemeMode } from '../types';
 
@@ -33,6 +33,7 @@ const PRIMARY_LABELS: Record<TabKey, string> = {
   bikes: 'Bike anlegen',
   parts: 'Teil anlegen',
   orders: 'Posten hinzufügen',
+  search: 'Teil anlegen',
 };
 
 export function Sidebar({
@@ -155,15 +156,6 @@ export function Sidebar({
             </span>
             <span className="brand-title">Bike Archiv</span>
           </button>
-
-          <button
-            type="button"
-            className="icon-btn sidebar-close-btn"
-            onClick={() => setMobileOpen(false)}
-            aria-label="Navigation schließen"
-          >
-            <X size={18} />
-          </button>
         </div>
 
         <div className="sidebar-primary-action">
@@ -209,6 +201,16 @@ export function Sidebar({
             <ShoppingCart size={17} />
             <span className="sidebar-nav-label">Bestellliste</span>
             <span className="nav-count">{counts.openOrders}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`sidebar-nav-item ${activeTab === 'search' ? 'active' : ''}`}
+            onClick={() => handleNavSelect('search')}
+            aria-current={activeTab === 'search' ? 'page' : undefined}
+          >
+            <Search size={17} />
+            <span className="sidebar-nav-label">Suche</span>
           </button>
         </nav>
 

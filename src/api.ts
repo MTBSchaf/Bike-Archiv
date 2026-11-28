@@ -1,15 +1,20 @@
 import type {
   ApplyUpdateResponse,
+  ArchiveSearchResponse,
+  AutoImagesResponse,
   Bike,
   BikeFormInput,
   BikeSerial,
   BootstrapPayload,
+  FetchPartImageResponse,
   OrderFormInput,
   OrderItem,
   Part,
   PartFormInput,
   SystemStatus,
   UpdateCheckResult,
+  WebPartResult,
+  WebSearchResponse,
 } from './types';
 
 async function request<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -188,6 +193,62 @@ export const api = {
     return request<ApplyUpdateResponse>('/api/system/apply-update', {
       method: 'POST',
       body: JSON.stringify({ mode: 'package', package: pkg }),
+    });
+  },
+  getPart(id: string): Promise<{ part: Part }> {
+    return request<{ part: Part }>(`/api/parts/${encodeURIComponent(id)}`);
+  },
+  fetchPartImage(id: string, force = false): Promise<FetchPartImageResponse> {
+    return request<FetchPartImageResponse>(
+      `/api/parts/${encodeURIComponent(id)}/fetch-image`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ force }),
+      },
+    );
+  },
+  autoFetchPartImages(
+    options: { partIds?: string[]; limit?: number; force?: boolean } = {},
+  ): Promise<AutoImagesResponse> {
+    return request<AutoImagesResponse>('/api/parts/auto-images', {
+      method: 'POST',
+      body: JSON.stringify(options),
+    });
+  },
+  lookupPartImage(input: {
+    name: string;
+    brand?: string;
+    category?: string;
+    partNumber?: string;
+    manufacturerUrl?: string;
+  }): Promise<{ imageUrl: string; source: string | null }> {
+    return request<{ imageUrl: string; source: string | null }>('/api/search/image', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+  searchArchive(query: string, category?: string): Promise<ArchiveSearchResponse> {
+    const params = new URLSearchParams();
+    if (query) params.set('q', query);
+    if (category && category !== 'all') params.set('category', category);
+    return request<ArchiveSearchResponse>(`/api/search/archive?${params.toString()}`);
+  },
+  searchWebParts(
+    query: string,
+    category?: string,
+    limit = 16,
+  ): Promise<WebSearchResponse> {
+    const params = new URLSearchParams({ q: query, limit: String(limit) });
+    if (category && category !== 'all') params.set('category', category);
+    return request<WebSearchResponse>(`/api/search/web?${params.toString()}`);
+  },
+  getWebPartDetails(
+    url: string,
+    fallback?: Partial<WebPartResult>,
+  ): Promise<{ item: WebPartResult }> {
+    return request<{ item: WebPartResult }>('/api/search/web/details', {
+      method: 'POST',
+      body: JSON.stringify({ url, fallback }),
     });
   },
 };

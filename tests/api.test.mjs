@@ -12,11 +12,20 @@ import {
   SPECIALIZED_STATUS_160_PARTS,
 } from '../server/seed.mjs';
 import { createAppServer } from '../server/app.mjs';
+import {
+  assertSafePublicUrl,
+  extractProductMetadataFromHtml,
+} from '../server/webParts.mjs';
 
-async function startTestServer({ uploadsDir = null } = {}) {
+async function startTestServer({ uploadsDir = null, webPartsService = null } = {}) {
   const db = createDatabase(':memory:');
   seedInitialData(db);
-  const server = createAppServer({ db, serveStatic: false, uploadsDir });
+  const server = createAppServer({
+    db,
+    serveStatic: false,
+    uploadsDir,
+    webPartsService,
+  });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -721,5 +730,230 @@ test('applyCatalogUpdates dupliziert kein Teil, wenn der Nutzer es ins Lager (in
     assert.equal(matchingForks[0].notes, 'Ausgebaut und eingelagert');
   } finally {
     await ctx.close();
+  }
+});
+
+test('SSRF-Schutz und HTML-Metadaten-Extraktion in webParts.mjs', async () => {
+  await assert.rejects(
+    () => assertSafePublicUrl('http://127.0.0.1/secret'),
+    /Private oder lokale IP-Adressen/,
+  );
+  await assert.rejects(
+    () => assertSafePublicUrl('http://localhost:3001/api/bootstrap'),
+    /Lokale oder interne Hostnamen/,
+  );
+  await assert.rejects(
+    () => assertSafePublicUrl('http://[::1]/admin'),
+    /Private oder lokale IP-Adressen/,
+  );
+  await assert.rejects(
+    () => assertSafePublicUrl('http://169.254.169.254/latest/meta-data/'),
+    /Private oder lokale IP-Adressen/,
+  );
+  await assert.rejects(
+    () => assertSafePublicUrl('file:///etc/passwd'),
+    /Nur http:\/\/ und https:\/\/ URLs sind erlaubt/,
+  );
+
+  const safeUrl = await assertSafePublicUrl('https://www.sram.com/en/sram/mountain/series/code', {
+    lookupFn: async () => [{ address: '104.18.10.20', family: 4 }],
+  });
+  assert.equal(safeUrl, 'https://www.sram.com/en/sram/mountain/series/code');
+
+  const sampleHtml = `
+    <html>
+      <head>
+        <title>SRAM Code R Scheibenbremse | Shop</title>
+        <meta property="og:image" content="https://example.com/logo.png" />
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org",
+            "@type": "Product",
+            "name": "SRAM Code R Scheibenbremse",
+            "brand": { "@type": "Brand", "name": "SRAM" },
+            "mpn": "00.5018.110.000",
+            "description": "4-Kolben Trail- und Enduro-Scheibenbremse.",
+            "image": ["https://cdn.example.com/products/code-r.jpg"],
+            "offers": { "price": "139.90", "priceCurrency": "EUR" },
+            "additionalProperty": [
+              { "name": "Kolben", "value": "4-Kolben" },
+              { "name": "Bremsflüssigkeit", "value": "DOT 5.1" }
+            ]
+          }
+        </script>
+      </head>
+      <body>
+        <table>
+          <tr><th>Gewicht</th><td>443 g</td></tr>
+        </table>
+      </body>
+    </html>
+  `;
+  const parsed = extractProductMetadataFromHtml(
+    sampleHtml,
+    'https://www.example.com/products/sram-code-r',
+  );
+  assert.equal(parsed.name, 'SRAM Code R Scheibenbremse');
+  assert.equal(parsed.brand, 'SRAM');
+  assert.equal(parsed.partNumber, '00.5018.110.000');
+  assert.equal(parsed.category, 'Bremsen');
+  assert.equal(parsed.imageUrl, 'https://cdn.example.com/products/code-r.jpg');
+  assert.equal(parsed.price, 139.9);
+  assert.equal(parsed.currency, 'EUR');
+  assert.ok(parsed.structuredSpecs.some((s) => s.label === 'Kolben' && s.value === '4-Kolben'));
+  assert.ok(parsed.structuredSpecs.some((s) => s.label === 'Gewicht' && s.value === '443 g'));
+});
+
+test('Teile-Einzelabruf, Archivsuche, Web-Suche und automatische Bildauflösung über API', async () => {
+  const validPngBuffer = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
+  const tmpUploads = fs.mkdtempSync(path.join(os.tmpdir(), 'bike-archiv-web-'));
+
+  const mockWebService = {
+    async searchWebParts({ query, category }) {
+      const results = [
+        {
+          id: 'mock:code-rsc',
+          name: 'SRAM Code RSC Scheibenbremse',
+          brand: 'SRAM',
+          category: 'Bremsen',
+          subCategory: 'Scheibenbremsen',
+          partNumber: '00.5018.111.000',
+          specs: '4-Kolben Scheibenbremse mit SwingLink',
+          structuredSpecs: [{ label: 'Kolben', value: '4' }],
+          manufacturerUrl: 'https://www.sram.com/en/sram/mountain/series/code',
+          imageUrl: 'https://cdn.example.com/code-rsc.png',
+          price: 189.0,
+          currency: 'EUR',
+          source: 'mock-shop.de',
+        },
+      ].filter((r) => category === 'all' || r.category === category);
+      return { query, results, offline: false, sourcesChecked: ['mock-shop.de'] };
+    },
+    async fetchWebPartDetails({ url, fallback = {} }) {
+      return {
+        id: fallback.id || `url:${url}`,
+        name: fallback.name || 'SRAM Code RSC Scheibenbremse',
+        brand: fallback.brand || 'SRAM',
+        category: 'Bremsen',
+        subCategory: 'Scheibenbremsen',
+        partNumber: '00.5018.111.000',
+        specs: '4-Kolben Scheibenbremse mit SwingLink und Reach Adjust',
+        structuredSpecs: [
+          { label: 'Kolben', value: '4' },
+          { label: 'Bremsmedium', value: 'DOT 5.1' },
+        ],
+        manufacturerUrl: url,
+        imageUrl: 'https://cdn.example.com/code-rsc-detail.png',
+        price: 189.0,
+        currency: 'EUR',
+        source: 'sram.com',
+      };
+    },
+    async findBestPartImage({ name }) {
+      if (String(name).includes('FOX')) {
+        return { imageUrl: 'https://cdn.example.com/fox-36.png', source: 'mock-shop.de' };
+      }
+      return null;
+    },
+    async cacheRemoteImage(imageUrl, uploadsDir) {
+      if (!uploadsDir) return imageUrl;
+      fs.mkdirSync(uploadsDir, { recursive: true });
+      const fileName = '11111111-1111-4111-8111-111111111111.png';
+      fs.writeFileSync(path.join(uploadsDir, fileName), validPngBuffer);
+      return `/uploads/${fileName}`;
+    },
+  };
+
+  const ctx = await startTestServer({
+    uploadsDir: tmpUploads,
+    webPartsService: mockWebService,
+  });
+
+  try {
+    const forkPart = ctx.db.listParts().find((p) => p.catalogKey === 'status160-fork');
+    assert.ok(forkPart);
+
+    // GET /api/parts/:id
+    const getPartRes = await apiFetch(ctx.baseUrl, `/api/parts/${forkPart.id}`);
+    assert.equal(getPartRes.res.status, 200);
+    assert.equal(getPartRes.data.part.id, forkPart.id);
+
+    const missingPartRes = await apiFetch(ctx.baseUrl, '/api/parts/does-not-exist');
+    assert.equal(missingPartRes.res.status, 404);
+
+    // GET /api/search/archive
+    const archiveRes = await apiFetch(
+      ctx.baseUrl,
+      '/api/search/archive?q=FOX&category=Fahrwerk',
+    );
+    assert.equal(archiveRes.res.status, 200);
+    assert.ok(archiveRes.data.parts.some((p) => p.id === forkPart.id));
+
+    // GET /api/search/web Validation & Treffer
+    const shortWeb = await apiFetch(ctx.baseUrl, '/api/search/web?q=a');
+    assert.equal(shortWeb.res.status, 400);
+
+    const webRes = await apiFetch(ctx.baseUrl, '/api/search/web?q=Code+RSC&category=Bremsen');
+    assert.equal(webRes.res.status, 200);
+    assert.equal(webRes.data.results.length, 1);
+    assert.equal(webRes.data.results[0].name, 'SRAM Code RSC Scheibenbremse');
+
+    // POST /api/search/web/details CSRF & Details
+    const noCsrfDetails = await apiFetch(ctx.baseUrl, '/api/search/web/details', {
+      method: 'POST',
+      includeCsrf: false,
+      body: { url: 'https://www.sram.com/en/sram/mountain/series/code' },
+    });
+    assert.equal(noCsrfDetails.res.status, 403);
+
+    const detailsRes = await apiFetch(ctx.baseUrl, '/api/search/web/details', {
+      method: 'POST',
+      body: { url: 'https://www.sram.com/en/sram/mountain/series/code' },
+    });
+    assert.equal(detailsRes.res.status, 200);
+    assert.equal(detailsRes.data.item.structuredSpecs.length, 2);
+
+    // POST /api/search/image
+    const lookupRes = await apiFetch(ctx.baseUrl, '/api/search/image', {
+      method: 'POST',
+      body: { name: 'FOX FLOAT 36 Rhythm', brand: 'FOX', category: 'Fahrwerk' },
+    });
+    assert.equal(lookupRes.res.status, 200);
+    assert.match(lookupRes.data.imageUrl, /^\/uploads\/[a-f0-9-]{36}\.png$/);
+
+    // POST /api/parts/:id/fetch-image aktualisiert Platzhalter-SVG auf lokales /uploads/-Bild
+    const fetchImgRes = await apiFetch(ctx.baseUrl, `/api/parts/${forkPart.id}/fetch-image`, {
+      method: 'POST',
+      body: { force: false },
+    });
+    assert.equal(fetchImgRes.res.status, 200);
+    assert.equal(fetchImgRes.data.updated, true);
+    assert.match(fetchImgRes.data.part.imageUrl, /^\/uploads\/[a-f0-9-]{36}\.png$/);
+
+    // Erneuter Aufruf ohne force lässt hochgeladenes /uploads/-Bild unangetastet
+    const secondFetch = await apiFetch(ctx.baseUrl, `/api/parts/${forkPart.id}/fetch-image`, {
+      method: 'POST',
+      body: { force: false },
+    });
+    assert.equal(secondFetch.res.status, 200);
+    assert.equal(secondFetch.data.updated, false);
+
+    // POST /api/parts/auto-images Batch-Lauf
+    const shockPart = ctx.db.listParts().find((p) => p.catalogKey === 'status160-shock');
+    assert.ok(shockPart);
+    const batchRes = await apiFetch(ctx.baseUrl, '/api/parts/auto-images', {
+      method: 'POST',
+      body: { partIds: [shockPart.id], limit: 4 },
+    });
+    assert.equal(batchRes.res.status, 200);
+    assert.equal(batchRes.data.checkedCount, 1);
+    assert.equal(batchRes.data.updatedCount, 1);
+    assert.match(batchRes.data.parts[0].imageUrl, /^\/uploads\/[a-f0-9-]{36}\.png$/);
+  } finally {
+    await ctx.close();
+    fs.rmSync(tmpUploads, { recursive: true, force: true });
   }
 });

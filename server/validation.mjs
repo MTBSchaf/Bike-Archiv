@@ -612,3 +612,132 @@ export function validateUpdatePackagePayload(raw) {
     orderItems,
   };
 }
+
+export function validateWebSearchParams(searchParams) {
+  const rawQuery = searchParams.get('q') ?? '';
+  const query = cleanString(rawQuery, 'Suchbegriff', { required: true, maxLength: 200 });
+  if (query.length < 2) {
+    throw new ValidationError('Suchbegriff muss mindestens 2 Zeichen lang sein.');
+  }
+
+  const rawCategory = searchParams.get('category');
+  let category = 'all';
+  if (rawCategory && rawCategory !== 'all') {
+    category = assertEnum(rawCategory, PART_CATEGORIES, 'Kategorie');
+  }
+
+  const rawLimit = searchParams.get('limit');
+  let limit = 16;
+  if (rawLimit !== null && rawLimit !== '') {
+    const parsed = Number(rawLimit);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 30) {
+      throw new ValidationError('Limit muss eine ganze Zahl zwischen 1 und 30 sein.');
+    }
+    limit = parsed;
+  }
+
+  return { query, category, limit };
+}
+
+export function validateArchiveSearchParams(searchParams) {
+  const rawQuery = searchParams.get('q') ?? '';
+  const query = cleanString(rawQuery, 'Suchbegriff', { required: false, maxLength: 200 });
+
+  const rawCategory = searchParams.get('category');
+  let category = 'all';
+  if (rawCategory && rawCategory !== 'all') {
+    category = assertEnum(rawCategory, PART_CATEGORIES, 'Kategorie');
+  }
+
+  return { query, category };
+}
+
+export function validateWebDetailsInput(body) {
+  assertObject(body);
+  const url = cleanOptionalHttpUrl(body.url, 'Produkt-URL');
+  if (!url) {
+    throw new ValidationError('Produkt-URL ist erforderlich.');
+  }
+
+  const rawFallback = body.fallback;
+  let fallback = {};
+  if (rawFallback && typeof rawFallback === 'object' && !Array.isArray(rawFallback)) {
+    fallback = {
+      id: cleanString(rawFallback.id, 'ID', { required: false, maxLength: 300 }),
+      name: cleanString(rawFallback.name, 'Teilebezeichnung', { required: false, maxLength: 200 }),
+      brand: cleanString(rawFallback.brand, 'Hersteller', { required: false, maxLength: 120 }),
+      category:
+        typeof rawFallback.category === 'string' && PART_CATEGORIES.includes(rawFallback.category)
+          ? rawFallback.category
+          : undefined,
+      subCategory: cleanString(rawFallback.subCategory, 'Unterkategorie', {
+        required: false,
+        maxLength: 120,
+      }),
+      partNumber: cleanString(rawFallback.partNumber, 'Teilenummer', {
+        required: false,
+        maxLength: 120,
+      }),
+      specs: cleanString(rawFallback.specs, 'Spezifikation', {
+        required: false,
+        maxLength: 500,
+      }),
+      imageUrl: cleanImageUrl(rawFallback.imageUrl),
+      price: cleanOptionalPrice(rawFallback.price),
+      currency: cleanString(rawFallback.currency, 'Währung', { required: false, maxLength: 8 }),
+      source: cleanString(rawFallback.source, 'Quelle', { required: false, maxLength: 120 }),
+    };
+  }
+
+  return { url, fallback };
+}
+
+export function validateImageLookupInput(body) {
+  assertObject(body);
+  const name = cleanString(body.name, 'Teilebezeichnung', { required: true, maxLength: 200 });
+  const brand = cleanString(body.brand, 'Hersteller', { required: false, maxLength: 120 });
+  const category =
+    typeof body.category === 'string' && PART_CATEGORIES.includes(body.category)
+      ? body.category
+      : 'Sonstiges';
+  const partNumber = cleanString(body.partNumber ?? body.part_number, 'Teilenummer', {
+    required: false,
+    maxLength: 120,
+  });
+  const manufacturerUrl = cleanOptionalHttpUrl(
+    body.manufacturerUrl ?? body.manufacturer_url,
+    'Herstellerseite',
+  );
+
+  return { name, brand, category, partNumber, manufacturerUrl };
+}
+
+export function validateAutoImagesInput(body) {
+  if (body === undefined || body === null) {
+    return { partIds: null, limit: 6, force: false };
+  }
+  assertObject(body);
+
+  let partIds = null;
+  if (body.partIds !== undefined && body.partIds !== null) {
+    if (!Array.isArray(body.partIds)) {
+      throw new ValidationError('partIds muss eine Liste sein.');
+    }
+    if (body.partIds.length > 20) {
+      throw new ValidationError('Maximal 20 Teile pro Batch erlaubt.');
+    }
+    partIds = body.partIds.map((id) => cleanRequiredId(id, 'Teile-ID'));
+  }
+
+  let limit = 6;
+  if (body.limit !== undefined && body.limit !== null && body.limit !== '') {
+    const parsed = Number(body.limit);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 12) {
+      throw new ValidationError('Limit muss eine ganze Zahl zwischen 1 und 12 sein.');
+    }
+    limit = parsed;
+  }
+
+  const force = Boolean(body.force);
+  return { partIds, limit, force };
+}

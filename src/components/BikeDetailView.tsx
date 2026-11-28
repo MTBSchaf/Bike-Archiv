@@ -2,8 +2,7 @@ import { useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   Bike as BikeIcon,
-  ChevronDown,
-  ChevronUp,
+  ChevronRight,
   Copy,
   ExternalLink,
   Pencil,
@@ -27,6 +26,7 @@ interface BikeDetailViewProps {
   ) => Promise<void>;
   onDeleteSerial: (bikeId: string, serialId: string) => Promise<void>;
   onOpenAssignPart: () => void;
+  onSelectPart: (part: Part) => void;
   onEditPart: (part: Part) => void;
   onMovePartStatus: (part: Part, status: 'in_stock' | 'defective') => Promise<void>;
   onOrderPart: (part: Part) => void;
@@ -42,6 +42,7 @@ export function BikeDetailView({
   onAddSerial,
   onDeleteSerial,
   onOpenAssignPart,
+  onSelectPart,
   onEditPart,
   onMovePartStatus,
   onOrderPart,
@@ -49,7 +50,6 @@ export function BikeDetailView({
 }: BikeDetailViewProps) {
   const [partQuery, setPartQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [expandedPartIds, setExpandedPartIds] = useState<Record<string, boolean>>({});
   const [serialLabel, setSerialLabel] = useState('');
   const [serialNumber, setSerialNumber] = useState('');
   const [serialNotes, setSerialNotes] = useState('');
@@ -105,13 +105,6 @@ export function BikeDetailView({
       items: map.get(cat) ?? [],
     })).filter((group) => group.items.length > 0);
   }, [bikeParts]);
-
-  function toggleExpanded(partId: string) {
-    setExpandedPartIds((prev) => ({
-      ...prev,
-      [partId]: !prev[partId],
-    }));
-  }
 
   async function handleSerialSubmit(e: FormEvent) {
     e.preventDefault();
@@ -408,17 +401,17 @@ export function BikeDetailView({
               </h3>
               <div className="parts-group-list">
                 {group.items.map((part) => {
-                  const isExpanded = Boolean(expandedPartIds[part.id]);
-                  const hasDetails =
-                    part.structuredSpecs.length > 0 ||
-                    Boolean(part.manufacturerUrl) ||
-                    Boolean(part.notes);
+                  const hasPhoto =
+                    Boolean(part.imageUrl) && !part.imageUrl.startsWith('/images/parts/');
 
                   return (
                     <div key={part.id} className="part-row-wrap">
-                      <div className="part-row">
+                      <div
+                        className="part-row part-row-clickable"
+                        onClick={() => onSelectPart(part)}
+                      >
                         <div className="part-row-main">
-                          <div className="part-thumb">
+                          <div className={`part-thumb ${hasPhoto ? 'has-photo' : ''}`}>
                             {part.imageUrl ? (
                               <img src={part.imageUrl} alt={part.name} loading="lazy" />
                             ) : (
@@ -428,7 +421,16 @@ export function BikeDetailView({
 
                           <div style={{ minWidth: 0, flex: 1 }}>
                             <div className="item-title">
-                              <span>{part.name}</span>
+                              <button
+                                type="button"
+                                className="part-title-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectPart(part);
+                                }}
+                              >
+                                {part.name}
+                              </button>
                               {part.brand && (
                                 <span
                                   style={{
@@ -453,7 +455,7 @@ export function BikeDetailView({
                               <div className="item-sub mono">SN: {part.serialNumber}</div>
                             )}
 
-                            {part.structuredSpecs.length > 0 && !isExpanded && (
+                            {part.structuredSpecs.length > 0 && (
                               <div className="spec-chip-row">
                                 {part.structuredSpecs.slice(0, 3).map((spec, idx) => (
                                   <span key={idx} className="spec-chip">
@@ -467,28 +469,34 @@ export function BikeDetailView({
                         </div>
 
                         <div className="row-actions" style={{ flexWrap: 'wrap' }}>
-                          {hasDetails && (
-                            <button
-                              type="button"
-                              className="btn btn-subtle btn-sm"
-                              onClick={() => toggleExpanded(part.id)}
-                              aria-expanded={isExpanded}
-                            >
-                              {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                              <span>Details</span>
-                            </button>
-                          )}
                           <button
                             type="button"
                             className="btn btn-subtle btn-sm"
-                            onClick={() => onMovePartStatus(part, 'in_stock')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectPart(part);
+                            }}
+                          >
+                            <span>Übersicht</span>
+                            <ChevronRight size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-subtle btn-sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onMovePartStatus(part, 'in_stock');
+                            }}
                           >
                             Ins Lager
                           </button>
                           <button
                             type="button"
                             className="btn btn-subtle btn-sm"
-                            onClick={() => onMovePartStatus(part, 'defective')}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void onMovePartStatus(part, 'defective');
+                            }}
                           >
                             Defekt
                           </button>
@@ -497,7 +505,10 @@ export function BikeDetailView({
                             className="icon-btn"
                             title="Auf Bestellliste setzen"
                             aria-label="Auf Bestellliste setzen"
-                            onClick={() => onOrderPart(part)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOrderPart(part);
+                            }}
                           >
                             <ShoppingCart size={15} />
                           </button>
@@ -506,57 +517,15 @@ export function BikeDetailView({
                             className="icon-btn"
                             title="Teil bearbeiten"
                             aria-label="Teil bearbeiten"
-                            onClick={() => onEditPart(part)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditPart(part);
+                            }}
                           >
                             <Pencil size={15} />
                           </button>
                         </div>
                       </div>
-
-                      {isExpanded && hasDetails && (
-                        <div className="part-expanded-panel">
-                          <div className="part-thumb lg">
-                            {part.imageUrl ? (
-                              <img src={part.imageUrl} alt={part.name} />
-                            ) : (
-                              <Wrench size={24} />
-                            )}
-                          </div>
-
-                          <div>
-                            {part.structuredSpecs.length > 0 && (
-                              <div className="structured-specs-grid">
-                                {part.structuredSpecs.map((spec, idx) => (
-                                  <div key={idx} className="structured-spec-cell">
-                                    <span className="structured-spec-label">{spec.label}</span>
-                                    <span className="structured-spec-value">{spec.value}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-
-                            {part.notes && (
-                              <div className="item-sub" style={{ marginTop: 10 }}>
-                                Notiz: {part.notes}
-                              </div>
-                            )}
-
-                            {part.manufacturerUrl && (
-                              <div style={{ marginTop: 10 }}>
-                                <a
-                                  href={part.manufacturerUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="btn btn-secondary btn-sm"
-                                >
-                                  <ExternalLink size={13} />
-                                  <span>Herstellerseite</span>
-                                </a>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      )}
                     </div>
                   );
                 })}

@@ -1,4 +1,4 @@
-import { Image as ImageIcon, Trash2, Upload } from 'lucide-react';
+import { Globe, Image as ImageIcon, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { useRef, useState, type ChangeEvent } from 'react';
 import { api } from '../api';
 
@@ -7,6 +7,13 @@ interface ImageFieldProps {
   value: string;
   onChange: (nextUrl: string) => void;
   placeholder?: string;
+  autoSearchQuery?: {
+    name: string;
+    brand?: string;
+    category?: string;
+    partNumber?: string;
+    manufacturerUrl?: string;
+  };
 }
 
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -32,10 +39,32 @@ export function ImageField({
   value,
   onChange,
   placeholder = '/images/parts/... oder https://...',
+  autoSearchQuery,
 }: ImageFieldProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [searchingWeb, setSearchingWeb] = useState(false);
   const [uploadError, setUploadError] = useState('');
+
+  async function handleLookupFromWeb() {
+    if (!autoSearchQuery?.name?.trim()) return;
+    setUploadError('');
+    setSearchingWeb(true);
+    try {
+      const res = await api.lookupPartImage(autoSearchQuery);
+      if (res.imageUrl) {
+        onChange(res.imageUrl);
+      } else {
+        setUploadError('Kein passendes Produktbild im Netz gefunden.');
+      }
+    } catch (err) {
+      setUploadError(
+        err instanceof Error ? err.message : 'Bildsuche im Netz fehlgeschlagen.',
+      );
+    } finally {
+      setSearchingWeb(false);
+    }
+  }
 
   async function handleFileSelect(event: ChangeEvent<HTMLInputElement>) {
     setUploadError('');
@@ -90,12 +119,23 @@ export function ImageField({
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              disabled={uploading}
+              disabled={uploading || searchingWeb}
               onClick={() => inputRef.current?.click()}
             >
               <Upload size={14} />
               <span>{uploading ? 'Lädt hoch...' : 'Bild hochladen'}</span>
             </button>
+            {autoSearchQuery?.name?.trim() && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={uploading || searchingWeb}
+                onClick={() => void handleLookupFromWeb()}
+              >
+                {searchingWeb ? <RefreshCw size={14} className="spin" /> : <Globe size={14} />}
+                <span>{searchingWeb ? 'Sucht Bild...' : 'Bild aus Netz'}</span>
+              </button>
+            )}
             {value && (
               <button
                 type="button"

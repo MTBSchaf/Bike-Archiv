@@ -1,12 +1,12 @@
-import { Fragment, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bike as BikeIcon,
-  ChevronDown,
-  ChevronUp,
+  ChevronRight,
   Copy,
-  ExternalLink,
+  Globe,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   ShoppingCart,
   Trash2,
@@ -22,12 +22,16 @@ import {
 interface PartsViewProps {
   parts: Part[];
   bikes: Bike[];
+  onSelectPart: (part: Part) => void;
   onAddPart: () => void;
   onEditPart: (part: Part) => void;
   onDeletePart: (part: Part) => void;
   onSelectBike: (bikeId: string) => void;
   onOrderPart: (part: Part) => void;
   onCopySerial: (serial: string) => void;
+  onAutoLoadImages: () => void;
+  autoImagesBusy: boolean;
+  missingImagesCount: number;
 }
 
 const STATUS_LABELS: Record<PartStatus, string> = {
@@ -45,18 +49,21 @@ const STATUS_BADGE_CLASS: Record<PartStatus, string> = {
 export function PartsView({
   parts,
   bikes,
+  onSelectPart,
   onAddPart,
   onEditPart,
   onDeletePart,
   onSelectBike,
   onOrderPart,
   onCopySerial,
+  onAutoLoadImages,
+  autoImagesBusy,
+  missingImagesCount,
 }: PartsViewProps) {
   const [statusFilter, setStatusFilter] = useState<'all' | PartStatus>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [bikeFilter, setBikeFilter] = useState<string>('all');
   const [query, setQuery] = useState('');
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
   const counts = useMemo(() => {
     let inUse = 0;
@@ -99,17 +106,25 @@ export function PartsView({
     });
   }, [parts, statusFilter, categoryFilter, bikeFilter, query]);
 
-  function toggleExpanded(partId: string) {
-    setExpandedIds((prev) => ({
-      ...prev,
-      [partId]: !prev[partId],
-    }));
-  }
-
   return (
     <section>
       <div className="page-header">
         <h1 className="page-title">Teile</h1>
+        {missingImagesCount > 0 && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={onAutoLoadImages}
+            disabled={autoImagesBusy}
+          >
+            {autoImagesBusy ? <RefreshCw size={14} className="spin" /> : <Globe size={14} />}
+            <span>
+              {autoImagesBusy
+                ? 'Bilder werden geladen...'
+                : `Bilder aus Netz laden (${missingImagesCount})`}
+            </span>
+          </button>
+        )}
       </div>
 
       <div className="card toolbar">
@@ -205,189 +220,166 @@ export function PartsView({
               </thead>
               <tbody>
                 {filteredParts.map((part) => {
-                  const isExpanded = Boolean(expandedIds[part.id]);
-                  const hasDetails =
-                    part.structuredSpecs.length > 0 ||
-                    Boolean(part.manufacturerUrl) ||
-                    Boolean(part.notes);
+                  const hasPhoto =
+                    Boolean(part.imageUrl) && !part.imageUrl.startsWith('/images/parts/');
 
                   return (
-                    <Fragment key={part.id}>
-                      <tr>
-                        <td>
-                          <div className="table-item-with-thumb">
-                            <div className="part-thumb">
-                              {part.imageUrl ? (
-                                <img src={part.imageUrl} alt={part.name} loading="lazy" />
-                              ) : (
-                                <Wrench size={16} />
+                    <tr
+                      key={part.id}
+                      className="clickable-row"
+                      onClick={() => onSelectPart(part)}
+                    >
+                      <td>
+                        <div className="table-item-with-thumb">
+                          <div className={`part-thumb ${hasPhoto ? 'has-photo' : ''}`}>
+                            {part.imageUrl ? (
+                              <img src={part.imageUrl} alt={part.name} loading="lazy" />
+                            ) : (
+                              <Wrench size={16} />
+                            )}
+                          </div>
+                          <div style={{ minWidth: 0 }}>
+                            <div className="item-title">
+                              <button
+                                type="button"
+                                className="part-title-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectPart(part);
+                                }}
+                              >
+                                {part.name}
+                              </button>
+                              {part.brand && (
+                                <span
+                                  style={{
+                                    fontWeight: 450,
+                                    color: 'var(--text-secondary)',
+                                    fontSize: 12.5,
+                                  }}
+                                >
+                                  {part.brand}
+                                </span>
+                              )}
+                              {part.quantity > 1 && (
+                                <span className="qty-pill">{part.quantity}×</span>
+                              )}
+                              {part.partNumber && (
+                                <span className="part-number-tag">{part.partNumber}</span>
                               )}
                             </div>
-                            <div style={{ minWidth: 0 }}>
-                              <div className="item-title">
-                                <span>{part.name}</span>
-                                {part.brand && (
-                                  <span
-                                    style={{
-                                      fontWeight: 450,
-                                      color: 'var(--text-secondary)',
-                                      fontSize: 12.5,
-                                    }}
-                                  >
-                                    {part.brand}
-                                  </span>
-                                )}
-                                {part.quantity > 1 && (
-                                  <span className="qty-pill">{part.quantity}×</span>
-                                )}
-                                {part.partNumber && (
-                                  <span className="part-number-tag">{part.partNumber}</span>
-                                )}
-                              </div>
-                              {part.specs && <div className="item-sub">{part.specs}</div>}
-                            </div>
+                            {part.specs && <div className="item-sub">{part.specs}</div>}
                           </div>
-                        </td>
-                        <td>
-                          <div>{part.category}</div>
-                          {part.subCategory && (
-                            <div className="item-sub">{part.subCategory}</div>
-                          )}
-                        </td>
-                        <td>
-                          {part.serialNumber ? (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 4,
+                        </div>
+                      </td>
+                      <td>
+                        <div>{part.category}</div>
+                        {part.subCategory && (
+                          <div className="item-sub">{part.subCategory}</div>
+                        )}
+                      </td>
+                      <td>
+                        {part.serialNumber ? (
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                            }}
+                          >
+                            <span className="serial-value">{part.serialNumber}</span>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="Seriennummer kopieren"
+                              aria-label="Seriennummer kopieren"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onCopySerial(part.serialNumber);
                               }}
                             >
-                              <span className="serial-value">{part.serialNumber}</span>
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                title="Seriennummer kopieren"
-                                aria-label="Seriennummer kopieren"
-                                onClick={() => onCopySerial(part.serialNumber)}
-                              >
-                                <Copy size={13} />
-                              </button>
-                            </span>
-                          ) : (
-                            <span style={{ color: 'var(--text-muted)' }}>–</span>
-                          )}
-                        </td>
-                        <td>
-                          <span className={STATUS_BADGE_CLASS[part.status]}>
-                            {STATUS_LABELS[part.status]}
+                              <Copy size={13} />
+                            </button>
                           </span>
-                        </td>
-                        <td>
-                          {part.status === 'in_use' && part.bikeId && part.bikeName ? (
-                            <button
-                              type="button"
-                              className="bike-link-pill"
-                              onClick={() => onSelectBike(part.bikeId!)}
-                            >
-                              <BikeIcon size={13} />
-                              <span>{part.bikeName}</span>
-                            </button>
-                          ) : (
-                            <span style={{ color: 'var(--text-muted)' }}>–</span>
-                          )}
-                        </td>
-                        <td style={{ textAlign: 'right' }}>
-                          <div className="row-actions">
-                            {hasDetails && (
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                title="Hersteller-Details anzeigen"
-                                aria-label="Hersteller-Details anzeigen"
-                                aria-expanded={isExpanded}
-                                onClick={() => toggleExpanded(part.id)}
-                              >
-                                {isExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="Auf Bestellliste setzen"
-                              aria-label="Auf Bestellliste setzen"
-                              onClick={() => onOrderPart(part)}
-                            >
-                              <ShoppingCart size={15} />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="Teil bearbeiten"
-                              aria-label="Teil bearbeiten"
-                              onClick={() => onEditPart(part)}
-                            >
-                              <Pencil size={15} />
-                            </button>
-                            <button
-                              type="button"
-                              className="icon-btn danger"
-                              title="Teil löschen"
-                              aria-label="Teil löschen"
-                              onClick={() => onDeletePart(part)}
-                            >
-                              <Trash2 size={15} />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-
-                      {isExpanded && hasDetails && (
-                        <tr>
-                          <td colSpan={6} style={{ padding: 0 }}>
-                            <div className="part-expanded-panel">
-                              <div className="part-thumb lg">
-                                {part.imageUrl ? (
-                                  <img src={part.imageUrl} alt={part.name} />
-                                ) : (
-                                  <Wrench size={24} />
-                                )}
-                              </div>
-                              <div>
-                                {part.structuredSpecs.length > 0 && (
-                                  <div className="structured-specs-grid">
-                                    {part.structuredSpecs.map((spec, idx) => (
-                                      <div key={idx} className="structured-spec-cell">
-                                        <span className="structured-spec-label">{spec.label}</span>
-                                        <span className="structured-spec-value">{spec.value}</span>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
-                                {part.notes && (
-                                  <div className="item-sub" style={{ marginTop: 10 }}>
-                                    Notiz: {part.notes}
-                                  </div>
-                                )}
-                                {part.manufacturerUrl && (
-                                  <div style={{ marginTop: 10 }}>
-                                    <a
-                                      href={part.manufacturerUrl}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="btn btn-secondary btn-sm"
-                                    >
-                                      <ExternalLink size={13} />
-                                      <span>Herstellerseite</span>
-                                    </a>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
+                        ) : (
+                          <span style={{ color: 'var(--text-muted)' }}>–</span>
+                        )}
+                      </td>
+                      <td>
+                        <span className={STATUS_BADGE_CLASS[part.status]}>
+                          {STATUS_LABELS[part.status]}
+                        </span>
+                      </td>
+                      <td>
+                        {part.status === 'in_use' && part.bikeId && part.bikeName ? (
+                          <button
+                            type="button"
+                            className="bike-link-pill"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectBike(part.bikeId!);
+                            }}
+                          >
+                            <BikeIcon size={13} />
+                            <span>{part.bikeName}</span>
+                          </button>
+                        ) : (
+                          <span style={{ color: 'var(--text-muted)' }}>–</span>
+                        )}
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <div className="row-actions">
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="Teile-Übersicht öffnen"
+                            aria-label="Teile-Übersicht öffnen"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectPart(part);
+                            }}
+                          >
+                            <ChevronRight size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="Auf Bestellliste setzen"
+                            aria-label="Auf Bestellliste setzen"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOrderPart(part);
+                            }}
+                          >
+                            <ShoppingCart size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="Teil bearbeiten"
+                            aria-label="Teil bearbeiten"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onEditPart(part);
+                            }}
+                          >
+                            <Pencil size={15} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn danger"
+                            title="Teil löschen"
+                            aria-label="Teil löschen"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeletePart(part);
+                            }}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
                   );
                 })}
               </tbody>
@@ -396,14 +388,16 @@ export function PartsView({
 
           <div className="mobile-cards">
             {filteredParts.map((part) => {
-              const isExpanded = Boolean(expandedIds[part.id]);
-              const hasDetails =
-                part.structuredSpecs.length > 0 ||
-                Boolean(part.manufacturerUrl) ||
-                Boolean(part.notes);
+              const hasPhoto =
+                Boolean(part.imageUrl) && !part.imageUrl.startsWith('/images/parts/');
 
               return (
-                <div key={part.id} className="card" style={{ padding: 16 }}>
+                <div
+                  key={part.id}
+                  className="card clickable-card"
+                  style={{ padding: 16 }}
+                  onClick={() => onSelectPart(part)}
+                >
                   <div
                     style={{
                       display: 'flex',
@@ -413,7 +407,7 @@ export function PartsView({
                     }}
                   >
                     <div className="table-item-with-thumb">
-                      <div className="part-thumb">
+                      <div className={`part-thumb ${hasPhoto ? 'has-photo' : ''}`}>
                         {part.imageUrl ? (
                           <img src={part.imageUrl} alt={part.name} loading="lazy" />
                         ) : (
@@ -422,7 +416,16 @@ export function PartsView({
                       </div>
                       <div>
                         <div className="item-title">
-                          <span>{part.name}</span>
+                          <button
+                            type="button"
+                            className="part-title-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectPart(part);
+                            }}
+                          >
+                            {part.name}
+                          </button>
                           {part.quantity > 1 && (
                             <span className="qty-pill">{part.quantity}×</span>
                           )}
@@ -450,34 +453,6 @@ export function PartsView({
                     </div>
                   )}
 
-                  {isExpanded && hasDetails && (
-                    <div style={{ marginTop: 12 }}>
-                      {part.structuredSpecs.length > 0 && (
-                        <div className="structured-specs-grid">
-                          {part.structuredSpecs.map((spec, idx) => (
-                            <div key={idx} className="structured-spec-cell">
-                              <span className="structured-spec-label">{spec.label}</span>
-                              <span className="structured-spec-value">{spec.value}</span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                      {part.manufacturerUrl && (
-                        <div style={{ marginTop: 10 }}>
-                          <a
-                            href={part.manufacturerUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="btn btn-secondary btn-sm"
-                          >
-                            <ExternalLink size={13} />
-                            <span>Herstellerseite</span>
-                          </a>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
                   <div
                     style={{
                       display: 'flex',
@@ -495,7 +470,10 @@ export function PartsView({
                         <button
                           type="button"
                           className="bike-link-pill"
-                          onClick={() => onSelectBike(part.bikeId!)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectBike(part.bikeId!);
+                          }}
                         >
                           <BikeIcon size={13} />
                           <span>{part.bikeName}</span>
@@ -503,20 +481,24 @@ export function PartsView({
                       )}
                     </div>
                     <div className="row-actions">
-                      {hasDetails && (
-                        <button
-                          type="button"
-                          className="btn btn-subtle btn-sm"
-                          onClick={() => toggleExpanded(part.id)}
-                        >
-                          {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                          <span>Details</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="btn btn-subtle btn-sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectPart(part);
+                        }}
+                      >
+                        <span>Übersicht</span>
+                        <ChevronRight size={14} />
+                      </button>
                       <button
                         type="button"
                         className="icon-btn"
-                        onClick={() => onOrderPart(part)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOrderPart(part);
+                        }}
                         aria-label="Auf Bestellliste setzen"
                       >
                         <ShoppingCart size={15} />
@@ -524,7 +506,10 @@ export function PartsView({
                       <button
                         type="button"
                         className="icon-btn"
-                        onClick={() => onEditPart(part)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onEditPart(part);
+                        }}
                         aria-label="Teil bearbeiten"
                       >
                         <Pencil size={15} />
@@ -532,7 +517,10 @@ export function PartsView({
                       <button
                         type="button"
                         className="icon-btn danger"
-                        onClick={() => onDeletePart(part)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeletePart(part);
+                        }}
                         aria-label="Teil löschen"
                       >
                         <Trash2 size={15} />

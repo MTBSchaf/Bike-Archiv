@@ -15,6 +15,7 @@ interface PartModalProps {
   part: Part | null;
   bikes: Bike[];
   defaultBikeId?: string | null;
+  prefill?: Partial<PartFormInput> | null;
   onSave: (input: PartFormInput, partId?: string) => Promise<void>;
   onClose: () => void;
 }
@@ -23,31 +24,40 @@ export function PartModal({
   part,
   bikes,
   defaultBikeId = null,
+  prefill = null,
   onSave,
   onClose,
 }: PartModalProps) {
-  const [name, setName] = useState(part?.name ?? '');
-  const [brand, setBrand] = useState(part?.brand ?? '');
+  const [name, setName] = useState(part?.name ?? prefill?.name ?? '');
+  const [brand, setBrand] = useState(part?.brand ?? prefill?.brand ?? '');
   const [category, setCategory] = useState<PartCategory>(
-    part?.category ?? 'Antrieb',
+    part?.category ?? prefill?.category ?? 'Antrieb',
   );
-  const [subCategory, setSubCategory] = useState(part?.subCategory ?? '');
-  const [partNumber, setPartNumber] = useState(part?.partNumber ?? '');
-  const [quantity, setQuantity] = useState(String(part?.quantity ?? 1));
-  const [specs, setSpecs] = useState(part?.specs ?? '');
+  const [subCategory, setSubCategory] = useState(
+    part?.subCategory ?? prefill?.subCategory ?? '',
+  );
+  const [partNumber, setPartNumber] = useState(
+    part?.partNumber ?? prefill?.partNumber ?? '',
+  );
+  const [quantity, setQuantity] = useState(String(part?.quantity ?? prefill?.quantity ?? 1));
+  const [specs, setSpecs] = useState(part?.specs ?? prefill?.specs ?? '');
   const [structuredSpecs, setStructuredSpecs] = useState<StructuredSpec[]>(
-    part?.structuredSpecs ?? [],
+    part?.structuredSpecs ?? prefill?.structuredSpecs ?? [],
   );
-  const [manufacturerUrl, setManufacturerUrl] = useState(part?.manufacturerUrl ?? '');
-  const [imageUrl, setImageUrl] = useState(part?.imageUrl ?? '');
-  const [serialNumber, setSerialNumber] = useState(part?.serialNumber ?? '');
+  const [manufacturerUrl, setManufacturerUrl] = useState(
+    part?.manufacturerUrl ?? prefill?.manufacturerUrl ?? '',
+  );
+  const [imageUrl, setImageUrl] = useState(part?.imageUrl ?? prefill?.imageUrl ?? '');
+  const [serialNumber, setSerialNumber] = useState(
+    part?.serialNumber ?? prefill?.serialNumber ?? '',
+  );
   const [status, setStatus] = useState<PartStatus>(
-    part?.status ?? (defaultBikeId ? 'in_use' : 'in_stock'),
+    part?.status ?? prefill?.status ?? (defaultBikeId ? 'in_use' : 'in_stock'),
   );
   const [bikeId, setBikeId] = useState<string>(
-    part?.bikeId ?? defaultBikeId ?? (bikes[0]?.id || ''),
+    part?.bikeId ?? prefill?.bikeId ?? defaultBikeId ?? (bikes[0]?.id || ''),
   );
-  const [notes, setNotes] = useState(part?.notes ?? '');
+  const [notes, setNotes] = useState(part?.notes ?? prefill?.notes ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -149,6 +159,13 @@ export function PartModal({
               value={imageUrl}
               onChange={setImageUrl}
               placeholder="/images/parts/... oder https://..."
+              autoSearchQuery={{
+                name,
+                brand,
+                category,
+                partNumber,
+                manufacturerUrl,
+              }}
             />
 
             <div className="form-field full">

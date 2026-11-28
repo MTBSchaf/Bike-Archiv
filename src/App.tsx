@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
 import { AssignPartModal } from './components/AssignPartModal';
 import { BackupModal } from './components/BackupModal';
@@ -8,8 +8,10 @@ import { BikesView } from './components/BikesView';
 import { ConfirmModal } from './components/ConfirmModal';
 import { OrderListView } from './components/OrderListView';
 import { OrderModal } from './components/OrderModal';
+import { PartDetailView } from './components/PartDetailView';
 import { PartModal } from './components/PartModal';
 import { PartsView } from './components/PartsView';
+import { SearchView } from './components/SearchView';
 import { Sidebar } from './components/Sidebar';
 import { Toast } from './components/Toast';
 import { UpdateModal } from './components/UpdateModal';
@@ -26,12 +28,19 @@ import type {
   SystemStatus,
   TabKey,
   ThemeMode,
+  WebPartResult,
 } from './types';
+
+function isMissingOrPlaceholderImage(imageUrl: string): boolean {
+  return !imageUrl || imageUrl.startsWith('/images/parts/');
+}
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() => getInitialTheme());
   const [activeTab, setActiveTab] = useState<TabKey>('bikes');
   const [selectedBikeId, setSelectedBikeId] = useState<string | null>(null);
+  const [selectedPartId, setSelectedPartId] = useState<string | null>(null);
+  const [partOrigin, setPartOrigin] = useState<'parts' | 'bike' | 'search'>('parts');
   const [bikes, setBikes] = useState<Bike[]>([]);
   const [parts, setParts] = useState<Part[]>([]);
   const [orderItems, setOrderItems] = useState<OrderItem[]>([]);
@@ -40,6 +49,8 @@ export default function App() {
   const [loadError, setLoadError] = useState('');
   const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [autoImagesBusy, setAutoImagesBusy] = useState(false);
+  const startupAutoImagesDoneRef = useRef(false);
 
   const [bikeModalState, setBikeModalState] = useState<{
     open: boolean;
@@ -50,7 +61,8 @@ export default function App() {
     open: boolean;
     part: Part | null;
     defaultBikeId?: string | null;
-  }>({ open: false, part: null, defaultBikeId: null });
+    prefill?: Partial<PartFormInput> | null;
+  }>({ open: false, part: null, defaultBikeId: null, prefill: null });
 
   const [assignModalOpen, setAssignModalOpen] = useState(false);
 
@@ -121,8 +133,18 @@ export default function App() {
     [bikes, selectedBikeId],
   );
 
+  const selectedPart = useMemo(
+    () => parts.find((p) => p.id === selectedPartId) ?? null,
+    [parts, selectedPartId],
+  );
+
   const stockParts = useMemo(
     () => parts.filter((p) => p.status === 'in_stock'),
+    [parts],
+  );
+
+  const missingImagesCount = useMemo(
+    () => parts.filter((p) => isMissingOrPlaceholderImage(p.imageUrl)).length,
     [parts],
   );
 
@@ -131,6 +153,42 @@ export default function App() {
     [orderItems],
   );
 
+  const mergeUpdatedParts = useCallback((updatedList: Part[]) => {
+    if (updatedList.length === 0) return;
+    const byId = new Map(updatedList.map((p) => [p.id, p]));
+    setParts((prev) => prev.map((p) => byId.get(p.id) ?? p));
+  }, []);
+
+  useEffect(() => {
+    if (loading || startupAutoImagesDoneRef.current) return;
+    startupAutoImagesDoneRef.current = true;
+    const hasPending = parts.some((p) => isMissingOrPlaceholderImage(p.imageUrl));
+    if (!hasPending) return;
+
+    let cancelled = false;
+    (async () => {
+      for (let round = 0; round < 2; round += 1) {
+        if (cancelled) return;
+        try {
+          const res = await api.autoFetchPartImages({ limit: 6 });
+          if (cancelled) return;
+          if (res.parts.length > 0) {
+            mergeUpdatedParts(res.parts);
+          }
+          if (res.checkedCount === 0 || res.remainingCount === 0) {
+            break;
+          }
+        } catch {
+          break;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loading, parts, mergeUpdatedParts]);
+
   function handleToggleTheme() {
     setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }
@@ -138,18 +196,33 @@ export default function App() {
   function handleSelectTab(tab: TabKey) {
     setActiveTab(tab);
     setSelectedBikeId(null);
+    setSelectedPartId(null);
   }
 
   function handleSelectBike(bikeId: string) {
     setSelectedBikeId(bikeId);
+    setSelectedPartId(null);
     setActiveTab('bikes');
+  }
+
+  function handleSelectPart(part: Part, origin: 'parts' | 'bike' | 'search') {
+    setPartOrigin(origin);
+    setSelectedPartId(part.id);
+    if (origin === 'parts') {
+      setActiveTab('parts');
+    }
   }
 
   function handlePrimaryAction() {
     if (activeTab === 'bikes') {
       setBikeModalState({ open: true, bike: null });
-    } else if (activeTab === 'parts') {
-      setPartModalState({ open: true, part: null, defaultBikeId: null });
+    } else if (activeTab === 'parts' || activeTab === 'search') {
+      setPartModalState({
+        open: true,
+        part: null,
+        defaultBikeId: null,
+        prefill: null,
+      });
     } else {
       setOrderModalState({ open: true, orderItem: null, prefill: null });
     }
@@ -203,11 +276,160 @@ export default function App() {
     if (partId) {
       await api.updatePart(partId, input);
       showToast('Teil aktualisiert');
+      await loadAll();
     } else {
-      await api.createPart(input);
+      const { part: created } = await api.createPart(input);
       showToast('Teil angelegt');
+      await loadAll();
+      if (!created.imageUrl) {
+        void api
+          .fetchPartImage(created.id, false)
+          .then((res) => {
+            if (res.updated) {
+              mergeUpdatedParts([res.part]);
+            }
+          })
+          .catch(() => {});
+      }
     }
+  }
+
+  const handleFetchPartImage = useCallback(
+    async (part: Part, force = false): Promise<boolean> => {
+      try {
+        const res = await api.fetchPartImage(part.id, force);
+        if (res.updated) {
+          mergeUpdatedParts([res.part]);
+          if (force) {
+            showToast(
+              res.source
+                ? `Produktbild geladen (${res.source})`
+                : 'Produktbild geladen',
+            );
+          }
+          return true;
+        }
+        if (force) {
+          showToast('Kein passendes Produktbild im Netz gefunden', 'error');
+        }
+        return false;
+      } catch (err) {
+        if (force) {
+          showToast(
+            err instanceof Error ? err.message : 'Bildsuche fehlgeschlagen.',
+            'error',
+          );
+        }
+        return false;
+      }
+    },
+    [mergeUpdatedParts, showToast],
+  );
+
+  async function handleAutoFetchImages() {
+    if (autoImagesBusy) return;
+    setAutoImagesBusy(true);
+    try {
+      const res = await api.autoFetchPartImages({ limit: 8 });
+      if (res.parts.length > 0) {
+        mergeUpdatedParts(res.parts);
+        showToast(`${res.updatedCount} Produktbilder aus dem Netz geladen`);
+      } else {
+        showToast('Keine weiteren passenden Produktbilder gefunden');
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Bildabruf fehlgeschlagen.',
+        'error',
+      );
+    } finally {
+      setAutoImagesBusy(false);
+    }
+  }
+
+  async function handleQuickAddWebPart(item: WebPartResult): Promise<Part> {
+    let enriched = item;
+    if (item.manufacturerUrl) {
+      try {
+        const details = await api.getWebPartDetails(item.manufacturerUrl, item);
+        enriched = details.item;
+      } catch {
+        // Use search item fallback if product detail scrape fails
+      }
+    }
+
+    const { part: created } = await api.createPart({
+      name: enriched.name,
+      brand: enriched.brand,
+      category: enriched.category,
+      subCategory: enriched.subCategory,
+      partNumber: enriched.partNumber,
+      quantity: 1,
+      specs: enriched.specs,
+      structuredSpecs: enriched.structuredSpecs,
+      manufacturerUrl: enriched.manufacturerUrl,
+      imageUrl: enriched.imageUrl,
+      serialNumber: '',
+      status: 'in_stock',
+      bikeId: null,
+      notes: '',
+    });
+
     await loadAll();
+    showToast('Teil ins Lager übernommen');
+    return created;
+  }
+
+  async function handleCustomizeAddWebPart(item: WebPartResult) {
+    let enriched = item;
+    if (item.manufacturerUrl) {
+      try {
+        const details = await api.getWebPartDetails(item.manufacturerUrl, item);
+        enriched = details.item;
+      } catch {
+        // Fallback to search item metadata
+      }
+    }
+
+    setPartModalState({
+      open: true,
+      part: null,
+      defaultBikeId: null,
+      prefill: {
+        name: enriched.name,
+        brand: enriched.brand,
+        category: enriched.category,
+        subCategory: enriched.subCategory,
+        partNumber: enriched.partNumber,
+        quantity: 1,
+        specs: enriched.specs,
+        structuredSpecs: enriched.structuredSpecs,
+        manufacturerUrl: enriched.manufacturerUrl,
+        imageUrl: enriched.imageUrl,
+        status: 'in_stock',
+        bikeId: null,
+      },
+    });
+  }
+
+  function handleOrderWebPart(item: WebPartResult) {
+    setOrderModalState({
+      open: true,
+      orderItem: null,
+      prefill: {
+        name: item.name,
+        brand: item.brand,
+        category: item.category,
+        bikeId: null,
+        partId: null,
+        quantity: 1,
+        priority: 'normal',
+        estimatedPrice: item.price,
+        shopUrl: item.manufacturerUrl,
+        imageUrl: item.imageUrl,
+        notes: item.specs,
+      },
+    });
   }
 
   async function handleAssignExistingPart(part: Part, bikeId: string) {
@@ -346,6 +568,9 @@ export default function App() {
         showToast('Bike gelöscht');
       } else if (confirmDelete.type === 'part') {
         await api.deletePart(confirmDelete.item.id);
+        if (selectedPartId === confirmDelete.item.id) {
+          setSelectedPartId(null);
+        }
         showToast('Teil gelöscht');
       } else {
         await api.deleteOrderItem(confirmDelete.item.id);
@@ -431,6 +656,35 @@ export default function App() {
               </button>
             </div>
           </div>
+        ) : selectedPart ? (
+          <PartDetailView
+            part={selectedPart}
+            bikes={bikes}
+            orderItems={orderItems}
+            backLabel={
+              partOrigin === 'bike' && selectedBike
+                ? `Zurück zu ${selectedBike.name}`
+                : partOrigin === 'search'
+                  ? 'Zurück zur Suche'
+                  : 'Alle Teile'
+            }
+            onBack={() => setSelectedPartId(null)}
+            onSelectBike={handleSelectBike}
+            onEditPart={(part) =>
+              setPartModalState({
+                open: true,
+                part,
+                defaultBikeId: part.bikeId,
+                prefill: null,
+              })
+            }
+            onDeletePart={(part) => setConfirmDelete({ type: 'part', item: part })}
+            onOrderPart={handleOpenOrderForPart}
+            onMovePartStatus={handleMovePartStatus}
+            onAssignToBike={handleAssignExistingPart}
+            onFetchImage={handleFetchPartImage}
+            onCopyText={(val, label) => void handleCopyText(val, label)}
+          />
         ) : activeTab === 'bikes' ? (
           selectedBike ? (
             <BikeDetailView
@@ -442,8 +696,14 @@ export default function App() {
               onAddSerial={handleAddSerial}
               onDeleteSerial={handleDeleteSerial}
               onOpenAssignPart={() => setAssignModalOpen(true)}
+              onSelectPart={(part) => handleSelectPart(part, 'bike')}
               onEditPart={(part) =>
-                setPartModalState({ open: true, part, defaultBikeId: selectedBike.id })
+                setPartModalState({
+                  open: true,
+                  part,
+                  defaultBikeId: selectedBike.id,
+                  prefill: null,
+                })
               }
               onMovePartStatus={handleMovePartStatus}
               onOrderPart={handleOpenOrderForPart}
@@ -461,16 +721,44 @@ export default function App() {
           <PartsView
             parts={parts}
             bikes={bikes}
+            onSelectPart={(part) => handleSelectPart(part, 'parts')}
             onAddPart={() =>
-              setPartModalState({ open: true, part: null, defaultBikeId: null })
+              setPartModalState({
+                open: true,
+                part: null,
+                defaultBikeId: null,
+                prefill: null,
+              })
             }
             onEditPart={(part) =>
-              setPartModalState({ open: true, part, defaultBikeId: part.bikeId })
+              setPartModalState({
+                open: true,
+                part,
+                defaultBikeId: part.bikeId,
+                prefill: null,
+              })
             }
             onDeletePart={(part) => setConfirmDelete({ type: 'part', item: part })}
             onSelectBike={handleSelectBike}
             onOrderPart={handleOpenOrderForPart}
             onCopySerial={(serial) => void handleCopyText(serial)}
+            onAutoLoadImages={() => void handleAutoFetchImages()}
+            autoImagesBusy={autoImagesBusy}
+            missingImagesCount={missingImagesCount}
+          />
+        ) : activeTab === 'search' ? (
+          <SearchView
+            bikes={bikes}
+            parts={parts}
+            orderItems={orderItems}
+            onSelectBike={handleSelectBike}
+            onSelectPart={(part) => handleSelectPart(part, 'search')}
+            onEditOrder={(item) =>
+              setOrderModalState({ open: true, orderItem: item, prefill: null })
+            }
+            onQuickAddWebPart={handleQuickAddWebPart}
+            onCustomizeAddWebPart={handleCustomizeAddWebPart}
+            onOrderWebPart={handleOrderWebPart}
           />
         ) : (
           <OrderListView
@@ -503,9 +791,15 @@ export default function App() {
           part={partModalState.part}
           bikes={bikes}
           defaultBikeId={partModalState.defaultBikeId}
+          prefill={partModalState.prefill}
           onSave={handleSavePart}
           onClose={() =>
-            setPartModalState({ open: false, part: null, defaultBikeId: null })
+            setPartModalState({
+              open: false,
+              part: null,
+              defaultBikeId: null,
+              prefill: null,
+            })
           }
         />
       )}

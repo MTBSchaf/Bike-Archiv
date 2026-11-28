@@ -1,4 +1,4 @@
-export type TabKey = 'bikes' | 'parts' | 'orders';
+export type TabKey = 'bikes' | 'parts' | 'orders' | 'search';
 export type ThemeMode = 'light' | 'dark';
 
 export type PartCategory =
@@ -209,4 +209,47 @@ export interface ApplyUpdateResponse extends BootstrapPayload {
     bikeUpdated?: boolean;
   };
   systemStatus: SystemStatus;
+}
+
+export interface WebPartResult {
+  id: string;
+  name: string;
+  brand: string;
+  category: PartCategory;
+  subCategory: string;
+  partNumber: string;
+  specs: string;
+  structuredSpecs: StructuredSpec[];
+  manufacturerUrl: string;
+  imageUrl: string;
+  price: number | null;
+  currency: string;
+  source: string;
+}
+
+export interface WebSearchResponse {
+  query: string;
+  results: WebPartResult[];
+  offline: boolean;
+  sourcesChecked: string[];
+}
+
+export interface ArchiveSearchResponse {
+  query: string;
+  bikes: Bike[];
+  parts: Part[];
+  orderItems: OrderItem[];
+}
+
+export interface FetchPartImageResponse {
+  part: Part;
+  updated: boolean;
+  source: string | null;
+}
+
+export interface AutoImagesResponse {
+  parts: Part[];
+  checkedCount: number;
+  updatedCount: number;
+  remainingCount: number;
 }
